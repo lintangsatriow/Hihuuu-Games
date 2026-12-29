@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Yuhuuu Games</title>
+<style>
+body{margin:0;background:#1e1b4b;color:#fff;font-family:Trebuchet MS,sans-serif;text-align:center}
+input,.btn{font:inherit;font-size:1.2rem;padding:12px;border:0;border-radius:12px;margin:5px;max-width:90%}
+.btn{background:#fde047;color:#1e1b4b;font-weight:bold}
+#chars button{font-size:2rem;margin:4px;background:#312e81;border:3px solid transparent;border-radius:12px}
+#chars button.on{border-color:#fde047}
+#pad{width:240px;height:240px;margin:20px auto;border-radius:50%;background:#312e81;position:relative;touch-action:none}
+#knob{position:absolute;left:75px;top:75px;width:90px;height:90px;border-radius:50%;background:#fde047;pointer-events:none}
+canvas{position:fixed;inset:0}
+aside{position:fixed;right:16px;top:16px;width:220px;background:#1e1b4bd9;border-radius:24px;padding:10px}
+#hud{position:fixed;left:16px;top:16px;font-size:1.4rem;text-align:left;white-space:pre-line;text-shadow:0 2px 4px #000}
+#big{position:fixed;inset:0;display:grid;place-content:center;font-size:4rem;font-weight:bold;white-space:pre-line;pointer-events:none;text-shadow:0 4px 12px #000}
+#qr{display:inline-block;background:#fff;padding:8px}
+[hidden]{display:none!important}
+</style></head><body>
+<div id="join" hidden><h1>Yuhuuu Games</h1>
+  <input id="name" maxlength="14" placeholder="Nama panggilan"><div id="chars"></div>
+  <button class="btn" id="go">Gabung</button></div>
+<div id="play" hidden><h2 id="info"></h2><div id="pad"><div id="knob"></div></div></div>
+<div id="board" hidden>
+  <canvas id="c"></canvas><div id="hud"></div><div id="big"></div>
+  <aside><h2>Yuhuuu Games</h2><div id="qr"></div><h3 id="count"></h3>
+    <input id="pin" type="password" placeholder="PIN" style="width:120px"><br>
+    <button class="btn" id="start">Mulai</button><button class="btn" id="reset">Reset</button></aside>
+</div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+firebase.initializeApp({
+  apiKey: "AIzaSyDenpifIUNtwVaVjmNQ7HUzzdjmu49-skA",
+  authDomain: "syspex-games.firebaseapp.com",
+  databaseURL: "https://syspex-games-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "syspex-games",
+  appId: "1:474143719703:web:1996e170a52f051f267752"
+});
+const PIN = "1234", DURASI = 120000;
+const db = firebase.database(), room = db.ref('room');
+const $ = id => document.getElementById(id);
+const CHARS = ['🦆','🐱','🐵','🐎','🐸','🐼','🐇','🐧','🦄','🐢','🐙','🤖'];
+let offset = 0, state = null;
+db.ref('.info/serverTimeOffset').on('value', s => offset = s.val() || 0);
+room.child('state').on('value', s => state = s.val());
+const now = () => Date.now() + offset;
+const phase = () => !state ? 'lobby' : now() < state.startAt ? 'siap' : now() < state.startAt + DURASI ? 'main' : 'selesai';
+const sisa = () => Math.ceil((state.startAt + (phase() === 'siap' ? 0 : DURASI) - now()) / 1000);
+
+new URLSearchParams(location.search).get('view') === 'board' ? board() : player();
+
+function player() {
+  $('join').hidden = false;
+  let id = sessionStorage.getItem('id'), char = CHARS[0], joined = false, score = '';
+  if (!id) { id = room.push().key; sessionStorage.setItem('id', id); }
+  const me = room.child('players/' + id), input = room.child('input/' + id);
+  CHARS.forEach((c, i) => {
+    const b = document.createElement('button');
+    b.textContent = c; if (!i) b.className = 'on';
+    b.onclick = () => { char = c; [...$('chars').children].forEach(x => x.className = x === b ? 'on' : ''); };
+    $('chars').append(b);
+  });
+  $('go').onclick = () => {
+    const name = $('name').value.trim();
+    if (name) me.set({ name, char }).catch(e => alert('Gagal gabung: ' + e.message));
+  };
+  me.on('value', s => { joined = s.exists(); $('join').hidden = joined; $('play').hidden = !joined; if (joined) char = s.val().char; });
+  room.child('score/' + id).on('value', s => score = s.val() || '');
+
+  let x = 0, y = 0, last = '';
+  const pad = $('pad');
+  const move = e => {
+    const r = pad.getBoundingClientRect();
+    x = (e.clientX - r.left - 120) / 90; y = (e.clientY - r.top - 120) / 90;
+    const d = Math.hypot(x, y); if (d > 1) { x /= d; y /= d; }
+    knob();
+  };
+  const knob = () => $('knob').style.transform = `translate(${x * 75}px,${y * 75}px)`;
+  pad.onpointerdown = e => { pad.setPointerCapture(e.pointerId); move(e); };
+  pad.onpointermove = e => { if (pad.hasPointerCapture(e.pointerId)) move(e); };
+  pad.onpointerup = pad.onpointercancel = () => { x = y = 0; knob(); };
+
+  setInterval(() => {
+    if (!joined) return;
+    const p = phase();
+    $('info').textContent = char + ' ' + (score || 'Menunggu...') + (p === 'siap' || p === 'main' ? ' | ' + sisa() : '');
+    const v = { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 }, k = v.x + ',' + v.y;
+    if (k !== last) { last = k; input.set(v); }
+  }, 100);
+}
+
+function board() {
+  $('board').hidden = false;
+  new QRCode($('qr'), { text: location.origin + location.pathname, width: 200, height: 200 });
+  const R = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true });
+  R.shadowMap.enabled = true;
+  const scene = new THREE.Scene(); scene.background = new THREE.Color('#bae6fd');
+  const cam = new THREE.PerspectiveCamera(45, 1, .1, 200);
+  cam.position.set(2, 21, 22); cam.lookAt(2, 0, 0);
+  const resize = () => { R.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.fov = Math.max(45, 75 / cam.aspect); cam.updateProjectionMatrix(); };
+  onresize = resize; resize();
+  scene.add(new THREE.HemisphereLight('#ffffff', '#4b7a5a', .75));
+  const sun = new THREE.DirectionalLight('#fff3d0', .7);
+  sun.position.set(8, 20, 10); sun.castShadow = true;
+  Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 15, bottom: -15 });
+  scene.add(sun);
+  const mesh = (geo, color, x = 0, y = 0, z = 0, parent = scene) => {
+    const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color }));
+    m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; parent.add(m); return m;
+  };
+  const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+  const cyl = (a, b, h, n = 8) => new THREE.CylinderGeometry(a, b, h, n);
+  const ball = r => new THREE.SphereGeometry(r, 12, 10);
+  const sea = mesh(new THREE.PlaneGeometry(300, 300), '#0ea5e9', 0, -1.4, 0); sea.rotation.x = -Math.PI / 2;
+  for (const [w, x] of [[13, -6.7], [5, 10.7]]) {
+    mesh(box(w + 1, 1.2, 16.4), '#92400e', x, -.9, 0);
+    mesh(box(w, .6, 14.8), '#65a30d', x, -.3, 0);
+  }
+  mesh(box(1.8, 1.2, 1.2), '#b45309', 11, .6, 0);
+  mesh(box(1.9, .3, 1.3), '#fde047', 11, 1.3, 0);
+  for (const [x, z] of [[-13,-7.5],[-7,-7.8],[-1.5,-7.8],[9,-7.6],[13,-7.5],[-13,0],[13,3]]) {
+    mesh(cyl(.2, .3, 1.2), '#78350f', x, .6, z);
+    [1.3, 1, .7].forEach((r, i) => mesh(new THREE.ConeGeometry(r, 1.2, 7), '#166534', x, 1.6 + i * .7, z));
+    mesh(new THREE.DodecahedronGeometry(.6), '#9ca3af', x + 1.3, .2, z + .4);
+  }
+  mesh(box(9, 4, 2), '#57534e', 2.5, .6, -11);
+  mesh(box(4, 4.2, .2), '#38bdf8', 2.5, .6, -9.9);
+  const foam = Array.from({ length: 24 }, (_, i) => mesh(box(.2, .8, .1), '#f0f9ff', .7 + (i % 8) * .5, 0, -9.75));
+  const label = (text, size, scale) => {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 96;
+    const g = c.getContext('2d');
+    g.font = `bold ${size}px Trebuchet MS`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineWidth = 8; g.strokeStyle = '#1e1b4b'; g.strokeText(text, 128, 48);
+    g.fillStyle = '#fff'; g.fillText(text, 128, 48);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c) }));
+    sp.scale.set(scale * 2.67, scale, 1); return sp;
+  };
+  const pos = (o, x, y, h = 0) => o.position.set((x - 640) / 50, h, (y - 360) / 50);
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  let players = {}, input = {}, items = [], round = 0, t0 = performance.now();
+  const P = {};
+
+  const TIM = [{ n: 'Tim Merah', c: '#ef4444', y: 200 }, { n: 'Tim Biru', c: '#2563eb', y: 520 }];
+  let planks = [], done = [0, 0], menang = -1;
+  for (const t of TIM) { const m = mesh(box(.5, .2, 3), t.c); pos(m, 610, t.y, .1); }
+  const spawn = big => {
+    const o = new THREE.Group(), v = big ? 3 : 1;
+    for (let i = 0; i < v; i++) {
+      const b = mesh(cyl(.18, .18, big ? 2.2 : 1.1), big ? '#facc15' : '#a3e635', 0, i * .15, (i - (v - 1) / 2) * .4, o);
+      b.rotation.z = Math.PI / 2;
+    }
+    scene.add(o);
+    const it = { o, v, x: rnd(60, 480), y: rnd(50, 670) }; pos(o, it.x, it.y, .4); return it;
+  };
+  const clear = () => {
+    items.forEach(i => scene.remove(i.o)); items = [];
+    planks.forEach(m => scene.remove(m)); planks = []; done = [0, 0]; menang = -1;
+  };
+  const status = (id, text) => { if (P[id].text !== text) { P[id].text = text; room.child('score/' + id).set(text); } };
+
+  const make = (id, p) => {
+    const o = new THREE.Group();
+    const n = Object.values(P).filter(a => a.team === 0).length, team = n <= Object.keys(P).length - n ? 0 : 1, color = TIM[team].c;
+    const limb = (x, y, h, c) => { const g = new THREE.Group(); g.position.set(x, y, 0); o.add(g); mesh(cyl(.11, .11, h), c, 0, -h / 2, 0, g); return g; };
+    const legs = [limb(-.17, .55, .55, '#1f2937'), limb(.17, .55, .55, '#1f2937')];
+    const arms = [limb(-.43, 1.1, .5, '#f2b98a'), limb(.43, 1.1, .5, '#f2b98a')];
+    mesh(cyl(.3, .36, .65), color, 0, .87, 0, o);
+    mesh(ball(.42), '#f2b98a', 0, 1.55, 0, o);
+    mesh(ball(.44), '#3f2a1d', 0, 1.68, -.1, o);
+    for (const x of [-.15, .15]) mesh(ball(.055), '#111827', x, 1.55, .4, o);
+    o.userData = { legs, arms };
+    const tag = label(p.char + ' ' + p.name, 30, .8); tag.position.y = 2.45; o.add(tag);
+    scene.add(o);
+    const load = mesh(cyl(.15, .15, 1.4), '#a3e635', 0, 3, 0, o); load.rotation.z = Math.PI / 2; load.visible = false;
+    return { o, load, team, x: rnd(100, 500), y: rnd(100, 620), carry: 0, text: '' };
+  };
+  room.child('players').on('value', s => {
+    players = s.val() || {};
+    for (const id in P) if (!players[id]) { scene.remove(P[id].o); delete P[id]; }
+    for (const id in players) P[id] ||= make(id, players[id]);
+    $('count').textContent = Object.keys(players).length + ' peserta';
+  });
+  room.child('input').on('value', s => input = s.val() || {});
+  const ok = () => $('pin').value === PIN || (alert('PIN salah'), false);
+  $('start').onclick = () => ok() && room.child('state').set({ startAt: now() + 5000 });
+  $('reset').onclick = () => { if (ok()) { room.remove(); clear(); } };
+
+  function frame(t) {
+    const dt = Math.min((t - t0) / 1000, .05); t0 = t;
+    const p = menang >= 0 ? 'selesai' : phase(), ids = Object.keys(P);
+    if (state && state.startAt !== round && phase() !== 'lobby') {
+      round = state.startAt; clear();
+      items = Array.from({ length: 16 }, (_, i) => spawn(i < 3));
+      ids.forEach(id => { const a = P[id]; a.carry = 0; a.x = rnd(100, 500); a.y = rnd(100, 620); });
+    }
+    const target = [0, 1].map(k => Math.max(12, ids.filter(id => P[id].team === k).length * 2));
+    items.forEach((it, i) => {
+      it.o.visible = p === 'main';
+      if (p !== 'main') return;
+      const near = ids.filter(id => !P[id].carry && Math.hypot(P[id].x - it.x, P[id].y - it.y) < 55);
+      for (const k of [0, 1]) {
+        const mine = near.filter(id => P[id].team === k);
+        if (mine.length < (it.v > 1 ? 2 : 1)) continue;
+        const who = mine.slice(0, it.v > 1 ? 2 : 1);
+        who.forEach((id, j) => P[id].carry = who.length > 1 ? (j ? 1 : 2) : it.v);
+        scene.remove(it.o); items[i] = spawn(it.v > 1); break;
+      }
+    });
+    for (const id of ids) {
+      const a = P[id], d = input[id] || { x: 0, y: 0 }, team = TIM[a.team];
+      if (p !== 'siap') { a.x += d.x * 240 * dt; a.y += d.y * 240 * dt; }
+      const cross = menang === a.team && Math.abs(a.y - team.y) < 60;
+      a.x = Math.max(30, Math.min(cross || a.x > 640 ? 1240 : 620, a.x));
+      a.y = Math.max(30, Math.min(690, a.y));
+      if (a.x > 620 && a.x < 1050) a.y = Math.max(team.y - 50, Math.min(team.y + 50, a.y));
+      if (p === 'main' && a.carry && Math.hypot(a.x - 610, a.y - team.y) < 70) {
+        for (let i = 0; i < a.carry && done[a.team] < target[a.team]; i++) {
+          const w = 420 / target[a.team], m = mesh(box(w / 55, .25, 2.4), '#a3e635');
+          pos(m, 640 + w * (done[a.team] + .5), team.y, -.1); planks.push(m); done[a.team]++;
+        }
+        a.carry = 0;
+        if (done[a.team] >= target[a.team]) menang = a.team;
+      }
+      a.load.visible = a.carry > 0;
+      const swing = d.x || d.y ? Math.sin(t / 90) * .8 : 0;
+      a.o.userData.legs.forEach((g, i) => g.rotation.x = i ? -swing : swing);
+      a.o.userData.arms.forEach((g, i) => g.rotation.x = a.carry ? Math.PI : i ? swing : -swing);
+      if (d.x || d.y) a.o.rotation.y = Math.atan2(d.x, d.y);
+      pos(a.o, a.x, a.y, d.x || d.y ? Math.abs(Math.sin(t / 90)) * .3 : 0);
+      status(id, team.n + (menang >= 0 ? (menang === a.team ? ': MENANG, menyeberang!' : ': kalah tipis')
+        : a.carry ? ': antar ke dermaga timmu' : ': ambil bambu'));
+    }
+    if (p === 'main') items.forEach(it => it.o.rotation.y = Math.sin(t / 500) * .2);
+    foam.forEach((m, i) => m.position.y = 2.4 - ((t / 400 + i * .37) % 3.4));
+    sea.position.y = -1.4 + Math.sin(t / 700) * .15;
+    const skor = [0, 1].map(k => TIM[k].n + ': ' + done[k] + '/' + target[k]).join('\n');
+    $('hud').textContent = p === 'main' ? '⏱ ' + sisa() + '\n' + skor + '\nBambu kuning: angkat berdua!' : p === 'lobby' ? 'Scan QR, lalu gerakkan karaktermu!' : '';
+    const lead = done[0] / target[0] - done[1] / target[1];
+    const hasil = menang >= 0 ? TIM[menang].n + ' sampai duluan!' : lead ? TIM[lead > 0 ? 0 : 1].n + ' unggul!' : 'Seri!';
+    $('big').textContent = p === 'siap' ? sisa() : p === 'selesai' ? '🏆 ' + hasil : '';
+    R.render(scene, cam);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+</script>
+</body></html>
